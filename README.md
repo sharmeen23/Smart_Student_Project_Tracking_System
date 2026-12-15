@@ -44,12 +44,6 @@ python manage.py migrate
 python manage.py seed_admin
 python manage.py runserver
 ```
-Default seeded Admin credentials (from `.env`):
-- Email: `admin@collegetracker.edu`
-- Password: `ChangeMeAdmin123!`
-
-API documentation is available at `http://localhost:8000/api/docs/`.
-
 ### 3. Frontend Setup (React + Vite)
 ```powershell
 cd frontend
@@ -79,16 +73,3 @@ npm run test
 cd frontend
 npm run build
 ```
-
----
-
-## Architecture & UML Documentation
-- [Use-Case Diagram](docs/use_case_diagram.md)
-- [Class Diagram](docs/class_diagram.md)
-- [Database ER Diagram](docs/er_diagram.md)
-- [Registration Activity Diagram](docs/registration_activity_diagram.md)
-- [Registration Approval Sequence Diagram](docs/registration_approval_sequence.md)
-- [Mentor Assignment Sequence Diagram](docs/mentor_assignment_sequence.md)
-- [Component Architecture Diagram](docs/component_architecture.md)
-- [Database Documentation](docs/database.md)
-- [API Documentation](docs/api.md)
