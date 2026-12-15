@@ -164,3 +164,32 @@ FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
 INVITATION_EXPIRY_HOURS = int(os.getenv('INVITATION_EXPIRY_HOURS', 72))
 MAX_UPLOAD_SIZE_MB = int(os.getenv('MAX_UPLOAD_SIZE_MB', 15))
 ALLOWED_SUBMISSION_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.zip', '.txt', '.md']
+
+# Email (SMTP)
+# Fill EMAIL_HOST_USER / EMAIL_HOST_PASSWORD in backend/.env to send real emails.
+# For Gmail use an App Password (Google Account -> Security -> 2-Step Verification -> App passwords).
+# When no SMTP user is configured, emails are printed to the Django console instead.
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', 587))
+EMAIL_HOST_USER = (os.getenv('EMAIL_HOST_USER') or '').strip()
+# Gmail shows app passwords as "abcd efgh ijkl mnop"; spaces are removed here
+EMAIL_HOST_PASSWORD = (os.getenv('EMAIL_HOST_PASSWORD') or '').replace(' ', '').strip()
+EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True').lower() in ('1', 'true', 'yes')
+EMAIL_USE_SSL = os.getenv('EMAIL_USE_SSL', 'False').lower() in ('1', 'true', 'yes')
+EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', 20))
+EMAIL_BACKEND = os.getenv('EMAIL_BACKEND') or (
+    'django.core.mail.backends.smtp.EmailBackend'
+    if EMAIL_HOST_USER
+    else 'django.core.mail.backends.console.EmailBackend'
+)
+DEFAULT_FROM_EMAIL = (os.getenv('DEFAULT_FROM_EMAIL') or '').strip() or (
+    f'CollegeTracker <{EMAIL_HOST_USER}>' if EMAIL_HOST_USER else 'CollegeTracker <no-reply@collegetracker.local>'
+)
+
+# Email a copy of every in-app notification (registration, mentor, deadline, feedback, marks ...)
+NOTIFICATION_EMAILS_ENABLED = os.getenv('NOTIFICATION_EMAILS_ENABLED', 'True').lower() in ('1', 'true', 'yes')
+# Send on a background thread so SMTP latency does not slow API responses
+NOTIFICATION_EMAILS_ASYNC = os.getenv('NOTIFICATION_EMAILS_ASYNC', 'True').lower() in ('1', 'true', 'yes')
+
+# Password reset links expire after this many seconds (default 1 hour)
+PASSWORD_RESET_TIMEOUT = int(os.getenv('PASSWORD_RESET_TIMEOUT', 3600))

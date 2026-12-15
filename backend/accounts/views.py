@@ -1,5 +1,7 @@
-from django.db.models import Count, Q
+from django.db.models import Count, ProtectedError, Q
 from django.utils import timezone
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -14,19 +16,28 @@ from .models import Invitation, User, UserRole
 from .serializers import (
     AcceptInvitationSerializer,
     AdminUserCreateSerializer,
+    AdminSetPasswordSerializer,
     AdminUserUpdateSerializer,
     ChangePasswordSerializer,
     CustomTokenObtainPairSerializer,
+    ForgotPasswordSerializer,
+    generate_temporary_password,
     InvitationCreateSerializer,
     InvitationSerializer,
     ProfileUpdateSerializer,
+    ResetPasswordSerializer,
     UserSerializer,
     UserSummarySerializer,
 )
+from .emails import send_account_credentials_email, send_invitation_email, send_password_reset_email
 from .services import (
     accept_invitation,
+    build_password_reset_url,
+    confirm_password_reset,
     create_invitation,
+    get_user_from_reset_link,
     get_valid_invitation_by_token,
+    request_password_reset,
     resend_invitation,
 )
 
@@ -79,6 +90,48 @@ class ChangePasswordView(APIView):
         request.user.set_password(serializer.validated_data['new_password'])
         request.user.save(update_fields=['password'])
         return Response({'detail': 'Password updated successfully.'})
+
+
+class ForgotPasswordView(APIView):
+    """Email a password reset link. Always returns the same response to avoid revealing which emails exist."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request):
+        serializer = ForgotPasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        request_password_reset(serializer.validated_data['email'])
+        return Response({
+            'detail': 'If an active account exists for this email, a password reset link has been sent.',
+        })
+
+
+class ValidateResetLinkView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        user = get_user_from_reset_link(
+            request.query_params.get('uid', ''),
+            request.query_params.get('token', ''),
+        )
+        return Response({'valid': True, 'email': user.email})
+
+
+class ResetPasswordView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request):
+        serializer = ResetPasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        confirm_password_reset(
+            uid=serializer.validated_data['uid'],
+            token=serializer.validated_data['token'],
+            new_password=serializer.validated_data['new_password'],
+        )
+        return Response({'detail': 'Your password has been reset. You can now sign in with the new password.'})
 
 
 class VerifyInvitationView(APIView):
@@ -137,14 +190,100 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             return AdminUserUpdateSerializer
         return UserSerializer
 
+    def create(self, request, *args, **kwargs):
+        serializer = AdminUserCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        should_email = serializer.validated_data.get('send_email', True)
+        user = serializer.save()
+        email_sent = False
+        if should_email:
+            email_sent = send_account_credentials_email(user, user._raw_password)
+        data = UserSerializer(user).data
+        data['email_sent'] = email_sent
+        if not email_sent:
+            # Lets the admin hand the password over manually if the email could not be delivered.
+            data['generated_password'] = user._raw_password
+        return Response(data, status=status.HTTP_201_CREATED)
+
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
-        if instance.pk == request.user.pk and request.data.get('is_active') is False:
+        if instance.pk == request.user.pk:
+            if request.data.get('is_active') is False:
+                return Response(
+                    {'detail': 'You cannot deactivate your own admin account.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if 'role' in request.data and request.data.get('role') != UserRole.ADMIN:
+                return Response(
+                    {'detail': 'You cannot remove the Admin role from your own account.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        partial = kwargs.pop('partial', False)
+        serializer = AdminUserUpdateSerializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(UserSerializer(instance).data)
+
+    def destroy(self, request, *args, **kwargs):
+        user = self.get_object()
+        if user.pk == request.user.pk:
             return Response(
-                {'detail': 'You cannot deactivate your own admin account.'},
+                {'detail': 'You cannot delete your own admin account.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return super().update(request, *args, **kwargs)
+        try:
+            user.delete()
+        except ProtectedError:
+            return Response(
+                {
+                    'detail': (
+                        f'{user.full_name} has academic records (registrations, teams, submissions, '
+                        'evaluations or mentor assignments) and cannot be deleted. Deactivate the account instead.'
+                    ),
+                    'can_deactivate': True,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'], url_path='send-password-reset')
+    def send_password_reset(self, request, pk=None):
+        """Email the user a link to choose a new password themselves."""
+        user = self.get_object()
+        if not user.is_active:
+            return Response(
+                {'detail': 'Activate the account before sending a password reset link.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        sent = send_password_reset_email(user, build_password_reset_url(user))
+        if not sent:
+            return Response(
+                {'detail': 'The reset email could not be sent. Check the SMTP settings in backend/.env.'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({'detail': f'Password reset link emailed to {user.email}.'})
+
+    @action(detail=True, methods=['post'], url_path='set-password')
+    def set_password(self, request, pk=None):
+        """Set a new password (or generate one) and optionally email the new credentials."""
+        user = self.get_object()
+        serializer = AdminSetPasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        password = (serializer.validated_data.get('password') or '').strip() or generate_temporary_password()
+        try:
+            validate_password(password, user=user)
+        except DjangoValidationError as exc:
+            return Response({'password': list(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        user.set_password(password)
+        user.save(update_fields=['password', 'updated_at'])
+
+        email_sent = False
+        if serializer.validated_data.get('send_email', True):
+            email_sent = send_account_credentials_email(user, password)
+        data = {'detail': 'Password updated.', 'email_sent': email_sent}
+        if not email_sent:
+            data['generated_password'] = password
+        return Response(data)
 
     @action(detail=True, methods=['post'], url_path='toggle-active')
     def toggle_active(self, request, pk=None):
@@ -197,6 +336,7 @@ class AdminInvitationViewSet(viewsets.ModelViewSet):
         data = InvitationSerializer(invitation).data
         data['invite_url'] = invite_url
         data['token'] = raw_token
+        data['email_sent'] = send_invitation_email(invitation, invite_url)
         return Response(data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'])
@@ -206,6 +346,7 @@ class AdminInvitationViewSet(viewsets.ModelViewSet):
         data = InvitationSerializer(invitation).data
         data['invite_url'] = invite_url
         data['token'] = raw_token
+        data['email_sent'] = send_invitation_email(invitation, invite_url)
         return Response(data)
 
     @action(detail=True, methods=['post'])

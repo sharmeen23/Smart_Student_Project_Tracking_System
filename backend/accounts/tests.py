@@ -165,3 +165,255 @@ def test_admin_toggle_active_and_prevent_self_deactivation(api_client, admin_use
         'password': 'StrongPassword123!',
     }, format='json')
     assert login_res.status_code in (400, 401)
+
+
+# ---------------------------------------------------------------------------
+# Credential emails & forgot password
+# ---------------------------------------------------------------------------
+
+from django.core import mail  # noqa: E402
+from urllib.parse import parse_qs, urlparse  # noqa: E402
+
+
+@pytest.mark.django_db
+def test_admin_created_user_receives_credentials_email(api_client, admin_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.post('/api/accounts/users/', {
+        'email': 'Mentor.New@College.edu',
+        'first_name': 'Neha',
+        'last_name': 'Verma',
+        'role': 'MENTOR',
+        'department': 'CSE',
+        'password': 'MentorPass#2026',
+    }, format='json')
+    assert res.status_code == 201, res.data
+    assert res.data['email_sent'] is True
+    assert 'generated_password' not in res.data
+
+    assert len(mail.outbox) == 1
+    msg = mail.outbox[0]
+    assert msg.to == ['mentor.new@college.edu']
+    assert 'Mentor' in msg.subject
+    assert 'MentorPass#2026' in msg.body
+    assert '/login' in msg.body
+
+    # The emailed credentials actually work
+    api_client.force_authenticate(user=None)
+    login = api_client.post('/api/auth/login/', {
+        'email': 'mentor.new@college.edu', 'password': 'MentorPass#2026',
+    }, format='json')
+    assert login.status_code == 200
+    assert login.data['user']['role'] == 'MENTOR'
+
+
+@pytest.mark.django_db
+def test_admin_create_user_auto_generates_password(api_client, admin_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.post('/api/accounts/users/', {
+        'email': 'stud.auto@college.edu',
+        'first_name': 'Aman',
+        'last_name': 'Gupta',
+        'role': 'STUDENT',
+        'enrollment_number': 'enr777',
+        'password': '',
+    }, format='json')
+    assert res.status_code == 201, res.data
+    assert len(mail.outbox) == 1
+    body = mail.outbox[0].body
+    assert 'ENR777' in body
+    password = [line for line in body.splitlines() if line.startswith('Password: ')][0].split(': ', 1)[1]
+    user = User.objects.get(email='stud.auto@college.edu')
+    assert user.check_password(password)
+
+
+@pytest.mark.django_db
+def test_invitation_is_emailed(api_client, admin_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.post('/api/accounts/invitations/', {
+        'email': 'coord.invite@college.edu', 'role': 'COORDINATOR', 'first_name': 'Ravi',
+    }, format='json')
+    assert res.status_code == 201
+    assert res.data['email_sent'] is True
+    assert len(mail.outbox) == 1
+    assert res.data['invite_url'] in mail.outbox[0].body
+
+
+@pytest.mark.django_db
+def test_forgot_password_full_flow(api_client, student_user):
+    res = api_client.post('/api/auth/password-reset/', {'email': 'STUDENT1@college.edu'}, format='json')
+    assert res.status_code == 200
+    assert len(mail.outbox) == 1
+
+    link = [w for w in mail.outbox[0].body.split() if '/reset-password?' in w][0]
+    params = parse_qs(urlparse(link).query)
+    uid, token = params['uid'][0], params['token'][0]
+
+    assert api_client.get('/api/auth/password-reset/validate/', {'uid': uid, 'token': token}).status_code == 200
+
+    res = api_client.post('/api/auth/password-reset/confirm/', {
+        'uid': uid, 'token': token, 'new_password': 'BrandNewPass#99', 'confirm_password': 'BrandNewPass#99',
+    }, format='json')
+    assert res.status_code == 200, res.data
+
+    student_user.refresh_from_db()
+    assert student_user.check_password('BrandNewPass#99')
+
+    # Link is single-use
+    reuse = api_client.post('/api/auth/password-reset/confirm/', {
+        'uid': uid, 'token': token, 'new_password': 'AnotherPass#77', 'confirm_password': 'AnotherPass#77',
+    }, format='json')
+    assert reuse.status_code == 400
+
+
+@pytest.mark.django_db
+def test_forgot_password_unknown_email_does_not_leak(api_client):
+    res = api_client.post('/api/auth/password-reset/', {'email': 'nobody@college.edu'}, format='json')
+    assert res.status_code == 200
+    assert len(mail.outbox) == 0
+
+
+@pytest.mark.django_db
+def test_reset_password_rejects_bad_token(api_client, student_user):
+    from django.utils.encoding import force_bytes
+    from django.utils.http import urlsafe_base64_encode
+
+    uid = urlsafe_base64_encode(force_bytes(student_user.pk))
+    res = api_client.post('/api/auth/password-reset/confirm/', {
+        'uid': uid, 'token': 'bad-token', 'new_password': 'BrandNewPass#99', 'confirm_password': 'BrandNewPass#99',
+    }, format='json')
+    assert res.status_code == 400
+
+
+@pytest.mark.django_db
+def test_django_admin_add_user_emails_credentials(admin_user):
+    from django.test import Client
+
+    client = Client()
+    client.force_login(admin_user)
+    res = client.post('/admin/accounts/user/add/', {
+        'email': 'django.admin.made@college.edu',
+        'first_name': 'Kiran',
+        'last_name': 'Rao',
+        'role': 'COORDINATOR',
+        'enrollment_number': '',
+        'department': 'IT',
+        'password1': 'CoordPass#2026',
+        'password2': 'CoordPass#2026',
+        'usable_password': 'true',
+        'send_credentials_email': 'on',
+    })
+    assert res.status_code == 302, res.content.decode()[:2000]
+    user = User.objects.get(email='django.admin.made@college.edu')
+    assert user.check_password('CoordPass#2026')
+    assert len(mail.outbox) == 1
+    assert mail.outbox[0].to == ['django.admin.made@college.edu']
+    assert 'CoordPass#2026' in mail.outbox[0].body
+
+
+# ---------------------------------------------------------------------------
+# Admin user management: edit, delete, password reset
+# ---------------------------------------------------------------------------
+
+@pytest.mark.django_db
+def test_admin_edits_user_details_and_role(api_client, admin_user, student_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.patch(f'/api/accounts/users/{student_user.id}/', {
+        'first_name': 'Riya K', 'email': 'NEW.Riya@college.edu', 'department': 'IT',
+    }, format='json')
+    assert res.status_code == 200, res.data
+    assert res.data['full_name'] == 'Riya K Singh'
+    assert res.data['email'] == 'new.riya@college.edu'
+
+    # Student -> Mentor clears enrollment number
+    res = api_client.patch(f'/api/accounts/users/{student_user.id}/', {'role': 'MENTOR'}, format='json')
+    assert res.status_code == 200
+    assert res.data['role'] == 'MENTOR'
+    assert res.data['enrollment_number'] is None
+
+    # Mentor -> Student without enrollment is rejected
+    res = api_client.patch(f'/api/accounts/users/{student_user.id}/', {'role': 'STUDENT'}, format='json')
+    assert res.status_code == 400
+    assert 'enrollment_number' in res.data
+
+
+@pytest.mark.django_db
+def test_admin_edit_rejects_duplicate_email(api_client, admin_user, student_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.patch(f'/api/accounts/users/{student_user.id}/', {'email': 'admin@college.edu'}, format='json')
+    assert res.status_code == 400
+    assert 'email' in res.data
+
+
+@pytest.mark.django_db
+def test_admin_cannot_demote_or_delete_self(api_client, admin_user):
+    api_client.force_authenticate(user=admin_user)
+    assert api_client.patch(f'/api/accounts/users/{admin_user.id}/', {'role': 'MENTOR'}, format='json').status_code == 400
+    assert api_client.delete(f'/api/accounts/users/{admin_user.id}/').status_code == 400
+    assert User.objects.filter(pk=admin_user.pk).exists()
+
+
+@pytest.mark.django_db
+def test_admin_deletes_user_without_records(api_client, admin_user, student_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.delete(f'/api/accounts/users/{student_user.id}/')
+    assert res.status_code == 204
+    assert not User.objects.filter(pk=student_user.pk).exists()
+
+
+@pytest.mark.django_db
+def test_admin_cannot_delete_user_with_academic_records(api_client, admin_user, student_user):
+    from project_cycles.models import ProjectCycle
+    from registrations.models import ProjectRegistration
+
+    now = timezone.now()
+    cycle = ProjectCycle.objects.create(
+        name='C', academic_year='2026-2027', semester='Spring',
+        registration_start=now - timedelta(days=1), registration_end=now + timedelta(days=5),
+    )
+    ProjectRegistration.objects.create(
+        cycle=cycle, leader=student_user, title='T', domain='AI', problem_statement='p',
+        abstract='a', proposed_solution='s', tech_stack='Django',
+    )
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.delete(f'/api/accounts/users/{student_user.id}/')
+    assert res.status_code == 409
+    assert res.data['can_deactivate'] is True
+    assert User.objects.filter(pk=student_user.pk).exists()
+
+
+@pytest.mark.django_db
+def test_admin_sends_password_reset_link(api_client, admin_user, student_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.post(f'/api/accounts/users/{student_user.id}/send-password-reset/')
+    assert res.status_code == 200
+    assert len(mail.outbox) == 1
+    assert '/reset-password?' in mail.outbox[0].body
+
+
+@pytest.mark.django_db
+def test_admin_sets_new_password_and_emails_it(api_client, admin_user, student_user):
+    api_client.force_authenticate(user=admin_user)
+    res = api_client.post(f'/api/accounts/users/{student_user.id}/set-password/', {
+        'password': 'FreshPass#2026', 'send_email': True,
+    }, format='json')
+    assert res.status_code == 200, res.data
+    assert res.data['email_sent'] is True
+    student_user.refresh_from_db()
+    assert student_user.check_password('FreshPass#2026')
+    assert 'FreshPass#2026' in mail.outbox[0].body
+
+    # Without email, generated password is returned to the admin
+    res = api_client.post(f'/api/accounts/users/{student_user.id}/set-password/', {
+        'password': '', 'send_email': False,
+    }, format='json')
+    assert res.status_code == 200
+    student_user.refresh_from_db()
+    assert student_user.check_password(res.data['generated_password'])
+
+
+@pytest.mark.django_db
+def test_non_admin_cannot_manage_users(api_client, admin_user, student_user):
+    api_client.force_authenticate(user=student_user)
+    assert api_client.patch(f'/api/accounts/users/{admin_user.id}/', {'first_name': 'X'}, format='json').status_code == 403
+    assert api_client.delete(f'/api/accounts/users/{admin_user.id}/').status_code == 403
+    assert api_client.post(f'/api/accounts/users/{admin_user.id}/set-password/', {}, format='json').status_code == 403

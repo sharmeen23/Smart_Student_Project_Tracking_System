@@ -47,7 +47,9 @@ class UserSummarySerializer(serializers.ModelSerializer):
 
 
 class AdminUserCreateSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, min_length=8)
+    # Leave blank to auto-generate a secure password. Either way it is emailed to the user.
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    send_email = serializers.BooleanField(write_only=True, required=False, default=True)
 
     class Meta:
         model = User
@@ -61,10 +63,23 @@ class AdminUserCreateSerializer(serializers.ModelSerializer):
             'department',
             'phone',
             'password',
+            'send_email',
             'is_active',
         ]
 
     def validate(self, attrs):
+        password = (attrs.get('password') or '').strip()
+        if password:
+            candidate = User(
+                email=attrs.get('email', ''),
+                first_name=attrs.get('first_name', ''),
+                last_name=attrs.get('last_name', ''),
+            )
+            try:
+                validate_password(password, user=candidate)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({'password': list(exc.messages)})
+        attrs['password'] = password
         role = attrs.get('role', UserRole.STUDENT)
         enrollment = attrs.get('enrollment_number')
         if role == UserRole.STUDENT and not enrollment:
@@ -81,16 +96,32 @@ class AdminUserCreateSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
-        password = validated_data.pop('password')
+        validated_data.pop('send_email', None)
+        password = validated_data.pop('password', '') or generate_temporary_password()
         validated_data.setdefault('is_verified', True)
         user = User.objects.create_user(password=password, **validated_data)
+        # Kept only in memory so the view can email it; never stored in plain text.
+        user._raw_password = password
         return user
+
+
+def generate_temporary_password(length: int = 12) -> str:
+    import secrets
+    import string
+
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        core = ''.join(secrets.choice(alphabet) for _ in range(length - 2))
+        pwd = core + secrets.choice('!@#$%&*') + secrets.choice(string.digits)
+        if any(c.islower() for c in pwd) and any(c.isupper() for c in pwd):
+            return pwd
 
 
 class AdminUserUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
+            'email',
             'first_name',
             'last_name',
             'role',
@@ -110,6 +141,31 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError('Enrollment number already exists.')
             return normalized
         return None
+
+    def validate_email(self, value):
+        normalized = value.strip().lower()
+        qs = User.objects.filter(email=normalized)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('Another user already uses this email.')
+        return normalized
+
+    def validate(self, attrs):
+        instance = self.instance
+        role = attrs.get('role', instance.role if instance else UserRole.STUDENT)
+        enrollment = attrs.get('enrollment_number', instance.enrollment_number if instance else None)
+        if role == UserRole.STUDENT and not enrollment:
+            raise serializers.ValidationError({'enrollment_number': 'Enrollment number is required for students.'})
+        if role != UserRole.STUDENT:
+            attrs['enrollment_number'] = None
+        return attrs
+
+
+class AdminSetPasswordSerializer(serializers.Serializer):
+    # Leave blank to auto-generate a secure password.
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    send_email = serializers.BooleanField(required=False, default=True)
 
 
 class ProfileUpdateSerializer(serializers.ModelSerializer):
@@ -194,5 +250,21 @@ class AcceptInvitationSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         if attrs['password'] != attrs['confirm_password']:
+            raise serializers.ValidationError({'confirm_password': 'Passwords do not match.'})
+        return attrs
+
+
+class ForgotPasswordSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
+class ResetPasswordSerializer(serializers.Serializer):
+    uid = serializers.CharField()
+    token = serializers.CharField()
+    new_password = serializers.CharField(write_only=True, min_length=8)
+    confirm_password = serializers.CharField(write_only=True, min_length=8)
+
+    def validate(self, attrs):
+        if attrs['new_password'] != attrs['confirm_password']:
             raise serializers.ValidationError({'confirm_password': 'Passwords do not match.'})
         return attrs

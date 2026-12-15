@@ -7,12 +7,15 @@ from .views import (
     AdminStatsView,
     AdminUserViewSet,
     ChangePasswordView,
+    ForgotPasswordView,
     LoginView,
     LogoutView,
     MentorDirectoryView,
     MeView,
     RefreshTokenView,
+    ResetPasswordView,
     StudentSearchView,
+    ValidateResetLinkView,
     VerifyInvitationView,
 )
 
@@ -26,6 +29,9 @@ auth_urlpatterns = [
     path('logout/', LogoutView.as_view(), name='auth-logout'),
     path('me/', MeView.as_view(), name='auth-me'),
     path('change-password/', ChangePasswordView.as_view(), name='auth-change-password'),
+    path('password-reset/', ForgotPasswordView.as_view(), name='auth-password-reset'),
+    path('password-reset/validate/', ValidateResetLinkView.as_view(), name='auth-password-reset-validate'),
+    path('password-reset/confirm/', ResetPasswordView.as_view(), name='auth-password-reset-confirm'),
     path('invitations/verify/', VerifyInvitationView.as_view(), name='invitation-verify'),
     path('invitations/accept/', AcceptInvitationView.as_view(), name='invitation-accept'),
 ]

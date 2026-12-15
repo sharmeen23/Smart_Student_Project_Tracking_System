@@ -136,3 +136,57 @@ def accept_invitation(
     invitation.save(update_fields=['used_at', 'updated_at'])
 
     return candidate_user
+
+
+# ---------------------------------------------------------------------------
+# Password reset (forgot password)
+# ---------------------------------------------------------------------------
+
+def build_password_reset_url(user: User) -> str:
+    from django.contrib.auth.tokens import default_token_generator
+    from django.utils.encoding import force_bytes
+    from django.utils.http import urlsafe_base64_encode
+
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = default_token_generator.make_token(user)
+    frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:5173').rstrip('/')
+    return f'{frontend_url}/reset-password?uid={uid}&token={token}'
+
+
+def request_password_reset(email: str) -> None:
+    """Send a reset link if an active account exists. Silent otherwise (no account enumeration)."""
+    from .emails import send_password_reset_email
+
+    user = User.objects.filter(email=email.strip().lower(), is_active=True).first()
+    if user is None:
+        return
+    send_password_reset_email(user, build_password_reset_url(user))
+
+
+def get_user_from_reset_link(uid: str, token: str) -> User:
+    from django.contrib.auth.tokens import default_token_generator
+    from django.utils.encoding import force_str
+    from django.utils.http import urlsafe_base64_decode
+
+    invalid = ValidationError({'token': 'This password reset link is invalid or has expired. Please request a new one.'})
+    try:
+        user_pk = force_str(urlsafe_base64_decode(uid or ''))
+        user = User.objects.get(pk=user_pk, is_active=True)
+    except (TypeError, ValueError, OverflowError, User.DoesNotExist):
+        raise invalid
+    if not default_token_generator.check_token(user, token or ''):
+        raise invalid
+    return user
+
+
+@transaction.atomic
+def confirm_password_reset(*, uid: str, token: str, new_password: str) -> User:
+    user = get_user_from_reset_link(uid, token)
+    try:
+        validate_password(new_password, user=user)
+    except DjangoValidationError as exc:
+        raise ValidationError({'new_password': list(exc.messages)})
+    # Changing the password invalidates the token, so each link works only once.
+    user.set_password(new_password)
+    user.save(update_fields=['password', 'updated_at'])
+    return user
