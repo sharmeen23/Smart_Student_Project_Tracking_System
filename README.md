@@ -20,7 +20,6 @@ A full-stack academic project management platform built with **Django 5 + Django
 CollegeTracker/
 ├── backend/              # Django project (config) + 11 domain apps + db.sqlite3
 ├── frontend/             # React + Vite + Tailwind CSS SaaS frontend
-├── docs/                 # Mermaid UML/ERD/sequence diagrams, DB & API docs
 ├── .env.example          # Environment configuration template
 ├── requirements.txt      # Backend Python dependencies
 └── README.md
@@ -34,42 +33,12 @@ CollegeTracker/
 Copy `.env.example` to `backend/.env` and `frontend/.env` (local defaults are already configured for development).
 
 ### 2. Backend Setup (Django + SQLite)
-```powershell
 cd backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-
-python manage.py migrate
-python manage.py seed_admin
 python manage.py runserver
 ```
 ### 3. Frontend Setup (React + Vite)
-```powershell
+
 cd frontend
 npm install
 npm run dev
-```
-Open `http://localhost:5173` in your browser.
 
----
-
-## Running Tests
-
-### Backend (`pytest` + `pytest-django`)
-```powershell
-cd backend
-.\.venv\Scripts\pytest.exe
-```
-
-### Frontend (`Vitest` + React Testing Library)
-```powershell
-cd frontend
-npm run test
-```
-
-### Production Frontend Build Check
-```powershell
-cd frontend
-npm run build
-```
