@@ -1,4 +1,4 @@
-# CollegeTracker — College Project Tracking & Mentor Management System
+# CollegeTracker — College Project Tracking 
 
 A full-stack academic project management platform built with **Django 5 + Django REST Framework + SQLite** on the backend and **React + Vite + Tailwind CSS** on the frontend.
 
@@ -25,20 +25,5 @@ CollegeTracker/
 └── README.md
 ```
 
----
-
-## Installation & Setup
-
-### 1. Environment Configuration
-Copy `.env.example` to `backend/.env` and `frontend/.env` (local defaults are already configured for development).
-
-### 2. Backend Setup (Django + SQLite)
-cd backend
-python manage.py runserver
-```
-### 3. Frontend Setup (React + Vite)
-
-cd frontend
-npm install
-npm run dev
+-
 
