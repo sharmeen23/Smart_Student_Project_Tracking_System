@@ -14,16 +14,5 @@ A full-stack academic project management platform built with **Django 5 + Django
 
 ---
 
-## Project Structure
 
-```text
-CollegeTracker/
-├── backend/              # Django project (config) + 11 domain apps + db.sqlite3
-├── frontend/             # React + Vite + Tailwind CSS SaaS frontend
-├── .env.example          # Environment configuration template
-├── requirements.txt      # Backend Python dependencies
-└── README.md
-```
-
--
 
